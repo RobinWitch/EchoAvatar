@@ -1,6 +1,8 @@
 torch==2.8.0
 torchaudio==2.8.0
 torchvision==0.23.0
+torchao==0.14.0
+datasets==4.2.0
 diffusers==0.36.0
 einops==0.8.1
 huggingface_hub==0.36.2

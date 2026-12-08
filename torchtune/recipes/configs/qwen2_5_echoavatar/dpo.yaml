@@ -1,0 +1,95 @@
+# Optional Post-Training: Full-model DPO preference alignment for EchoAvatar (Qwen2.5-0.5B)
+# Uses RVQ codebook logprob weighting over chosen/rejected body motion token sequences.
+#
+# Launch from the `torchtune/` directory:
+#   CUDA_VISIBLE_DEVICES=0 tune run --master_port 11111 --nproc_per_node 1 \
+#     full_dpo_distributed --config recipes/configs/qwen2_5_echoavatar/dpo.yaml
+
+output_dir: ../output/qwen2.5_0.5b-dpo
+sft_checkpoint_dir: ../output/qwen2.5_0.5b-stage2-body_g_d/epoch_199
+preference_json: ../datasets/dpo/dpo_preference_encodec2_rvq512.json
+
+model:
+  _component_: torchtune.models.qwen2_5.qwen2_5_0_5b_am
+
+tokenizer:
+  _component_: torchtune.models.qwen2_5.qwen2_5_am_tokenizer
+  path: ../ckpts/qwen2.5_0.5b_vq_init_de_tied/vocab.json
+  merges_file: ../ckpts/qwen2.5_0.5b_vq_init_de_tied/merges.txt
+  max_seq_len: null
+
+checkpointer:
+  _component_: torchtune.training.FullModelHFCheckpointer
+  checkpoint_dir: ${sft_checkpoint_dir}
+  checkpoint_files:
+    - model.safetensors
+  recipe_checkpoint: null
+  output_dir: ${output_dir}
+  model_type: QWEN2
+  keep_last_n_checkpoints: 1
+resume_from_checkpoint: false
+
+ref_checkpointer:
+  _component_: torchtune.training.FullModelHFCheckpointer
+  checkpoint_dir: ${sft_checkpoint_dir}
+  checkpoint_files:
+    - model.safetensors
+  recipe_checkpoint: null
+  output_dir: ${output_dir}
+  model_type: QWEN2
+
+dataset:
+  - _component_: torchtune.datasets.preference_dataset
+    source: json
+    data_files: ${preference_json}
+    column_map:
+      chosen: chosen_conversations
+      rejected: rejected_conversations
+    train_on_input: false
+    split: train
+
+seed: 510817
+shuffle: true
+batch_size: 4
+epochs: 10
+max_steps_per_epoch: 2000
+gradient_accumulation_steps: 1
+compile: false
+num_workers: 8
+pin_memory: true
+
+optimizer:
+  _component_: torch.optim.AdamW
+  fused: true
+  lr: 5.0e-6
+  weight_decay: 0.0
+
+lr_scheduler:
+  _component_: torchtune.training.lr_schedulers.get_cosine_schedule_with_warmup
+  num_warmup_steps: 5
+
+loss:
+  _component_: torchtune.rlhf.loss.DPOLoss
+  beta: 0.1
+  label_smoothing: 0.0
+
+logprob_weighting:
+  enable: true
+  token_start_idx: 156690
+  nb_code: 512
+  rvq_num: 18
+  weights: [8, 4, 2, 1, 1, 1, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  normalize: true
+
+device: cuda
+enable_activation_checkpointing: true
+enable_activation_offloading: false
+dtype: bf16
+clip_grad_norm: null
+
+metric_logger:
+  _component_: torchtune.training.metric_logging.DiskLogger
+  log_dir: ${output_dir}/logs
+log_every_n_steps: 1
+log_peak_memory_stats: true
+log_level: INFO

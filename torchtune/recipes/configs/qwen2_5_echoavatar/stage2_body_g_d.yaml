@@ -1,0 +1,127 @@
+# Stage 2 (Joint Speech-to-Gesture & Music-to-Dance, corresponds to `ckpts/body_g_d`)
+# Full-model audio-to-motion SFT on filtered ZeroEGGS speech + curated Motorica dance
+# segments with hierarchical random context corruption (`motion_corrupt: -2`,
+# `use_cascade_corrupt: true`) and 18-codebook RVQ loss reweighting.
+#
+# Launch from the `torchtune/` directory:
+#   CUDA_VISIBLE_DEVICES=0 tune run --master_port 11111 --nproc_per_node 1 \
+#     full_finetune_distributed --config recipes/configs/qwen2_5_echoavatar/stage2_body_g_d.yaml
+#
+# If Stage 1 was stopped earlier than epoch_199, override `checkpointer.checkpoint_dir`, e.g.:
+#   ... checkpointer.checkpoint_dir=../output/qwen2.5_0.5b-stage1/epoch_91
+
+output_dir: ../output/qwen2.5_0.5b-stage2-body_g_d
+hf_dataset_local_path: ../datasets/zm_tokens/full
+hf_dataset_speech_local_path: ../datasets/zm_tokens/speech_filtered
+hf_dataset_music_local_path: ../datasets/zm_tokens/music_filtered
+nb_code: 512
+
+model:
+  _component_: torchtune.models.qwen2_5.qwen2_5_0_5b_am
+
+tokenizer:
+  _component_: torchtune.models.qwen2_5.qwen2_5_am_tokenizer
+  path: ../ckpts/qwen2.5_0.5b_vq_init_de_tied/vocab.json
+  merges_file: ../ckpts/qwen2.5_0.5b_vq_init_de_tied/merges.txt
+  max_seq_len: null
+
+checkpointer:
+  _component_: torchtune.training.FullModelHFCheckpointer
+  checkpoint_dir: ../output/qwen2.5_0.5b-stage1/epoch_199
+  checkpoint_files:
+    - model.safetensors
+  recipe_checkpoint: null
+  output_dir: ${output_dir}
+  model_type: QWEN2
+  keep_last_n_checkpoints: 1
+resume_from_checkpoint: false
+
+dataset:
+  - _component_: torchtune.datasets.sft_dataset_encodec_rvq
+    packed: false
+    source: ${hf_dataset_speech_local_path}
+    split: train
+    use_motion_rvq_num: 6
+    use_audio_rvq_num: 2
+    motion_corrupt: -2
+    audio_corrupt: 0
+    nb_code: ${nb_code}
+    use_cascade_corrupt: true
+    repeat_factor: 10
+  - _component_: torchtune.datasets.sft_dataset_encodec_rvq
+    packed: false
+    source: ${hf_dataset_music_local_path}
+    split: train
+    use_motion_rvq_num: 6
+    use_audio_rvq_num: 2
+    motion_corrupt: -2
+    audio_corrupt: 0
+    nb_code: ${nb_code}
+    use_cascade_corrupt: true
+    repeat_factor: 100
+seed: 510817
+shuffle: true
+
+run_val_every_n_steps: 500
+dataset_val:
+  _component_: torchtune.datasets.sft_dataset_encodec_rvq
+  split: valid
+  source: ${hf_dataset_local_path}
+  use_motion_rvq_num: 6
+  use_audio_rvq_num: 2
+  motion_corrupt: 0
+  audio_corrupt: 0
+  nb_code: ${nb_code}
+  repeat_factor: 1
+batch_size_val: ${batch_size}
+
+epochs: 200
+max_steps_per_epoch: null
+batch_size: 16
+gradient_accumulation_steps: 1
+num_workers: 8
+pin_memory: true
+
+optimizer:
+  _component_: torch.optim.AdamW
+  fused: true
+  lr: 5.0e-5
+optimizer_in_bwd: false
+
+loss:
+  _component_: torchtune.modules.loss.ReweightLinearCrossEntropyLoss
+  nb_code: ${nb_code}
+  rvq_num: 18
+  weights: [8, 4, 2, 1, 1, 1, 8, 4, 2, 1, 1, 1, 4, 2, 1, 0.5, 0.5, 0.5]
+  token_start_idx: 156690
+
+device: cuda
+enable_activation_checkpointing: true
+enable_activation_offloading: false
+dtype: bf16
+clip_grad_norm: null
+compile: false
+
+metric_logger:
+  _component_: torchtune.training.metric_logging.DiskLogger
+  log_dir: ${output_dir}/logs
+log_every_n_steps: 1
+log_peak_memory_stats: true
+log_level: INFO
+
+profiler:
+  _component_: torchtune.training.setup_torch_profiler
+  enabled: false
+  output_dir: ${output_dir}/profiling_outputs
+  cpu: true
+  cuda: true
+  profile_memory: false
+  with_stack: false
+  record_shapes: true
+  with_flops: false
+  wait_steps: 5
+  warmup_steps: 3
+  active_steps: 2
+  num_cycles: 1
+
+freeze_body: false

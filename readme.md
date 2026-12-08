@@ -10,10 +10,9 @@
 ## Release Plans
 
 - [x] Real-time deployment code.
-- [ ] Code for evaluating BEATv2 benchmark results.
 - [x] Body motion tokenizer training code.
 - [x] Face motion generator training code.
-- [ ] Body motion generator training code.
+- [x] Body motion generator training code.
 
 
 ## Environment Setup
@@ -313,6 +312,75 @@ CUDA_VISIBLE_DEVICES=3 taskset -c 64-80 python vq_train_bp_30fps_wandb_attn_pool
 ```
 
 ### 2. Train the body motion generator
+
+Training consists of **Stage 1** (modality token alignment), **Stage 2** (choose **`body_g_d`** for joint speech-to-gesture + music-to-dance, or **`body_g`** for speech-to-gesture only), and **optional RL post-training** (**DPO**, **GRPO**, or **PPO**).
+
+Install the bundled `torchtune` package, prepare `Qwen2.5-0.5B-Instruct`, and build the tokenized datasets:
+
+```bash
+pip install -e ./torchtune
+hf download Qwen/Qwen2.5-0.5B-Instruct --local-dir ./ckpts/Qwen2.5-0.5B-Instruct
+python scripts/0_build_qwen2.5_0.5b.py
+python scripts/1_detied_embedding.py
+python scripts/2_build_body_dataset.py
+```
+
+Stage 1 — initialize modality token embeddings:
+
+```bash
+cd torchtune
+CUDA_VISIBLE_DEVICES=0,1 tune run --master_port 11111 --nproc_per_node 2 \
+  full_finetune_distributed --config recipes/configs/qwen2_5_echoavatar/stage1.yaml
+```
+
+Stage 2 (Option A) — joint speech-to-gesture and music-to-dance (`body_g_d`):
+
+```bash
+cd torchtune
+CUDA_VISIBLE_DEVICES=0 tune run --master_port 11111 --nproc_per_node 1 \
+  full_finetune_distributed --config recipes/configs/qwen2_5_echoavatar/stage2_body_g_d.yaml
+```
+
+Stage 2 (Option B) — speech-to-gesture only (`body_g`):
+
+```bash
+cd torchtune
+CUDA_VISIBLE_DEVICES=0 tune run --master_port 11111 --nproc_per_node 1 \
+  full_finetune_distributed --config recipes/configs/qwen2_5_echoavatar/stage2_body_g.yaml
+```
+
+- Stage 2 defaults to `../output/qwen2.5_0.5b-stage1/epoch_199`. If Stage 1 stopped earlier, append `checkpointer.checkpoint_dir=../output/qwen2.5_0.5b-stage1/epoch_<N>`.
+- On OOM, reduce `batch_size` and increase `gradient_accumulation_steps`.
+
+Offline audio-to-BVH generation:
+
+```bash
+python scripts/3_generate_offline_motion.py --audio-dir /path/to/audios --output-dir ./output_offline_motion --num-samples 1
+```
+
+Optional post-training — DPO (generate `--num-samples 8` candidates via `3_generate_offline_motion.py`, label `annotations.json`, then build & train):
+
+```bash
+python scripts/4_build_dpo_dataset.py --data-dirs ./output_offline_motion
+cd torchtune
+CUDA_VISIBLE_DEVICES=0 tune run --master_port 11111 --nproc_per_node 1 \
+  full_dpo_distributed --config recipes/configs/qwen2_5_echoavatar/dpo.yaml
+```
+
+Optional post-training — GRPO / PPO (requires [BEATs_iter3_plus_AS2M.pt](https://github.com/microsoft/unilm/tree/master/beats) at `./ckpts/beats/BEATs_iter3_plus_AS2M.pt`):
+
+```bash
+pip install -e ./verl
+python scripts/train_audio_motion_clip.py
+python scripts/train_motion_reward_model.py
+python rl/make_rl_audio_dataset.py --audio-dir ./datasets/zm/wav --output-dir ./datasets/rl_audio
+# GRPO
+CUDA_VISIBLE_DEVICES=0 bash rl/run_grpo.sh
+# or PPO
+CUDA_VISIBLE_DEVICES=0 bash rl/run_ppo.sh
+```
+
+- Thanks to the reviewers' suggestion, we also provide PPO, which is an alternative to GRPO and stable for training.
 
 ### 3. Train the face motion generator
 

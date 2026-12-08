@@ -6,11 +6,12 @@ echoavatar_face_training_assets*.tar.gz
 echoavatar_face_training_assets*.tar.gz.sha256
 
 # Keep datasets local; split lists are tracked explicitly.
-data*
+/data*
 
-# Python caches
+# Python caches and editable package metadata
 *.py[cod]
 *$py.class
+*.egg-info/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
